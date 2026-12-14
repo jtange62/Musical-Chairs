@@ -49,6 +49,20 @@ sound) or **✋ Hold** (pads play only while held, also called gate). Tap
 again or delete it. Keys 1–8 play the pads on Windows. Pads are kept between
 runs; Reset clears them.
 
+**Spoken questions** (Settings → 🗣 Say a question at each stop): at each stop
+one of your questions ("Show me a happy face!") is shown on the red screen and
+said out loud, picked at random (every question once before any repeats). The
+countdown waits until the question has been said. Works in both modes; in
+Switch songs mode with a 0 s stop, it still stops for the question. Pause cuts
+the question short and Resume says it again.
+- Write the questions one per line (a starter list is there to begin with).
+- Voice: paste an **ElevenLabs** API key and pick a voice. Each question is made
+  into speech once and saved, so the game works without internet and doesn't
+  use ElevenLabs credits at every stop. Changing a question or the voice makes
+  only what's new. The key stays on the device (it is kept through Reset).
+- Without a key, or until the ElevenLabs voice is ready, the tablet's or PC's own
+  voice says the question.
+
 ## Build the APK — option A: GitHub (no installs)
 1. Create a new repository on github.com and upload everything in this folder
    (keep the hidden `.github` folder).

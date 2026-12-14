@@ -33,6 +33,12 @@ function loadSetting(key, def) {
   } catch { return def; }
 }
 let minPlay, maxPlay, restTime, autoRestart, mode, switchPause, startAt, highlights, stopSound, mySounds, padMode;
+let questionsOn, questions, elevenKey, voiceId, voiceName;
+const DEFAULT_VOICE = { id: 'EXAVITQu4vr4xnSDxMaL', name: 'Sarah' };
+const STARTER_QUESTIONS = [
+  'Show me a happy face!', 'Show me a sad face!', 'Show me a surprised face!',
+  'Show me an angry face!', 'Can you freeze like a statue?', 'Touch your toes!',
+  'Can you jump three times?', 'Give yourself a big hug!'];
 // Reads the saved settings; anything not saved gets its default
 function loadSettings() {
   minPlay = loadSetting('minPlay', 10);
@@ -50,6 +56,13 @@ function loadSettings() {
   mySounds = loadSetting('mySounds', []);  // the user's own sound files
   // Sound pads: 'oneshot' plays all the way through, 'gate' plays only while held
   padMode = loadSetting('padMode', 'oneshot');
+  // Spoken questions: one is said out loud at each stop, and the countdown waits for it
+  questionsOn = loadSetting('questionsOn', false);
+  questions = loadSetting('questions', STARTER_QUESTIONS);
+  // The ElevenLabs key and voice are kept through Reset (see resetToDefaults)
+  elevenKey = loadSetting('elevenKey', '');
+  voiceId = loadSetting('voiceId', DEFAULT_VOICE.id);
+  voiceName = loadSetting('voiceName', DEFAULT_VOICE.name);
 }
 loadSettings();
 
@@ -63,6 +76,11 @@ function saveSettings() {
   localStorage.setItem('autoRestart', JSON.stringify(autoRestart));
   localStorage.setItem('stopSound', JSON.stringify(stopSound));
   localStorage.setItem('mySounds', JSON.stringify(mySounds));
+  localStorage.setItem('questionsOn', JSON.stringify(questionsOn));
+  localStorage.setItem('questions', JSON.stringify(questions));
+  localStorage.setItem('elevenKey', JSON.stringify(elevenKey));
+  localStorage.setItem('voiceId', JSON.stringify(voiceId));
+  localStorage.setItem('voiceName', JSON.stringify(voiceName));
 }
 
 // ---------- UI ----------
@@ -114,10 +132,38 @@ function buildUi() {
     if (state === 'STOPPED') {
       clearTimeout(tickTimer);
       countdown = restTime;
-      if (autoRestart) tickTimer = setTimeout(tick, 1000);
+      if (autoRestart && !asking) tickTimer = setTimeout(tick, 1000);
       updateUi();
     }
   };
+
+  $('questionsOn').checked = questionsOn;
+  $('questionsOn').onchange = () => { questionsOn = $('questionsOn').checked; saveSettings(); };
+  $('questions').value = questions.join('\n');
+  $('questions').onchange = saveQuestions;
+  $('saveQuestions').onclick = () => { saveQuestions(); toast('Questions saved'); };
+  $('tryQuestion').onclick = tryQuestion;
+  $('starterQuestions').onclick = () => {
+    if (!confirm('Replace your questions with the starter list?')) return;
+    $('questions').value = STARTER_QUESTIONS.join('\n');
+    saveQuestions();
+  };
+  $('elevenKey').value = elevenKey;
+  $('saveKey').onclick = () => {
+    elevenKey = $('elevenKey').value.trim();
+    saveSettings();
+    toast(elevenKey ? 'Key saved' : 'Key removed');
+    makeVoices();
+  };
+  $('loadVoices').onclick = loadVoices;
+  $('voice').onchange = () => {
+    const o = $('voice').selectedOptions[0];
+    voiceId = o.value;
+    voiceName = o.textContent;
+    saveSettings();
+    makeVoices();
+  };
+  showVoice();
 
   showSounds();
   $('sound').onchange = () => { stopSound = $('sound').value; saveSettings(); trySound(); };
@@ -151,7 +197,7 @@ function buildUi() {
     if (e.target.tagName === 'BUTTON') e.preventDefault();
   });
   document.addEventListener('keydown', (e) => {
-    if (e.repeat || e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+    if (e.repeat || ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
     if (e.code === 'Space') {
       e.preventDefault();
       onMainButton();
@@ -283,7 +329,7 @@ function autoNext() {
 function updateUi() {
   window.desktop.keepAwake(state === 'PLAYING' || state === 'STOPPED');
   let bg;
-  bigText.classList.remove('title');
+  bigText.classList.remove('title', 'question');
   switch (state) {
     case 'PLAYING':
       if (mode === 'switch') {
@@ -299,9 +345,14 @@ function updateUi() {
       break;
     case 'STOPPED':
       bg = COLOR_STOP;
-      bigText.textContent = 'STOP!\n🪑';
-      subText.textContent = autoNext()
-        ? (mode === 'switch' ? 'Next song in ' : 'Music in ') + countdown + '…'
+      if (currentQuestion) {
+        bigText.textContent = currentQuestion;
+        bigText.classList.add('question');
+      } else {
+        bigText.textContent = 'STOP!\n🪑';
+      }
+      subText.textContent = asking ? 'STOP! 👂 Listen…'
+        : autoNext() ? (mode === 'switch' ? 'Next song in ' : 'Music in ') + countdown + '…'
         : 'Press “Play now” when ready';
       mainButton.textContent = 'Play now';
       break;
@@ -375,6 +426,9 @@ async function startPlaying() {
   clearTimeout(tickTimer);
   clearTimeout(stopTimer);
   hushStopSound();
+  cancelQuestion();
+  askAgain = false;
+  currentQuestion = null;
   if (mode === 'switch' && state === 'STOPPED') {
     // After the STOP screen, carry on with a different song
     if (!(await preparePlayer(pickNext())) || state !== 'STOPPED') return;
@@ -400,7 +454,8 @@ function scheduleStop() {
 // The random moment: stop (musical chairs, or "Switch songs" with a stop), or fade to the next song.
 function switchTime() {
   clearTimeout(stopTimer);
-  if (mode === 'switch' && switchPause === 0) switchSong();
+  // A question needs a stop, even when songs otherwise fade straight into each other
+  if (mode === 'switch' && switchPause === 0 && !askingQuestions()) switchSong();
   else doStop();
 }
 
@@ -474,8 +529,21 @@ function doStop() {
   playStopSound();
   state = 'STOPPED';
   countdown = mode === 'switch' ? switchPause : restTime;
+  currentQuestion = askingQuestions() ? nextQuestion() : null;
+  if (currentQuestion) {
+    // Say the question once the stop sound has rung (a long sound file: up to 4 s of it)
+    asking = true;
+    const id = ++askId;
+    const started = Date.now();
+    const wait = () => {
+      if (id !== askId) return;
+      if (!sfx.paused && !sfx.ended && Date.now() - started < 4000) setTimeout(wait, 200);
+      else sayQuestion(id);
+    };
+    setTimeout(wait, 1200);
+  }
   updateUi();
-  if (autoNext()) tickTimer = setTimeout(tick, 1000);
+  if (autoNext() && !asking) tickTimer = setTimeout(tick, 1000);
 }
 
 function tick() {
@@ -495,6 +563,9 @@ function pauseGame() {
     audio.pause();
   } else if (state === 'STOPPED') {
     clearTimeout(tickTimer);
+    // Stop talking; Resume says the question again
+    askAgain = asking;
+    cancelQuestion();
   }
   pausedFrom = state;
   state = 'PAUSED';
@@ -504,8 +575,13 @@ function pauseGame() {
 function resumeGame() {
   if (pausedFrom === 'STOPPED') {
     state = 'STOPPED';
+    if (askAgain && currentQuestion) {
+      askAgain = false;
+      asking = true;
+      sayQuestion(++askId);
+    }
     updateUi();
-    if (autoNext()) tickTimer = setTimeout(tick, 1000);
+    if (autoNext() && !asking) tickTimer = setTimeout(tick, 1000);
   } else {
     startPlaying();
   }
@@ -513,6 +589,9 @@ function resumeGame() {
 
 function resetGame() {
   hushStopSound();
+  cancelQuestion();
+  askAgain = false;
+  currentQuestion = null;
   clearTimeout(stopTimer);
   clearTimeout(tickTimer);
   cancelSwitch();
@@ -528,8 +607,14 @@ function resetToDefaults() {
   songs = [];
   songIndex = 0;
   positions = [];
+  // Everything goes back to how it was on install, except the ElevenLabs key and voice
+  const keep = { elevenKey, voiceId, voiceName };
   localStorage.clear();
+  for (const [k, v] of Object.entries(keep)) localStorage.setItem(k, JSON.stringify(v));
   loadSettings();
+  $('questionsOn').checked = questionsOn;
+  $('questions').value = questions.join('\n');
+  makeVoices();
   // Unload the song once any load in progress has finished
   preparing = preparing.then(() => {
     ready = false;
@@ -550,6 +635,191 @@ function resetToDefaults() {
   showMode();
   updateUi();
   toast('Reset to defaults');
+}
+
+// ---------- Spoken questions ----------
+
+let questionBag = [];        // still to ask this round, in random order
+let lastQuestion = null;
+let currentQuestion = null;  // on the STOP screen
+let asking = false;          // being said now; the countdown waits
+let askAgain = false;        // cut short by Pause: say it again on Resume
+let askId = 0;
+const questionAudio = new Audio();  // plays the saved ElevenLabs voice
+let sayToken = 0;
+
+function askingQuestions() {
+  return questionsOn && questions.length > 0;
+}
+
+// Every question once, in random order, then a new round (never the same one twice in a row)
+function nextQuestion() {
+  questionBag = questionBag.filter((q) => questions.includes(q));
+  if (questionBag.length === 0) {
+    questionBag = [...questions];
+    for (let i = questionBag.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [questionBag[i], questionBag[j]] = [questionBag[j], questionBag[i]];
+    }
+    if (questionBag.length > 1 && questionBag[0] === lastQuestion) {
+      [questionBag[0], questionBag[questionBag.length - 1]] = [questionBag[questionBag.length - 1], questionBag[0]];
+    }
+  }
+  lastQuestion = questionBag.shift();
+  return lastQuestion;
+}
+
+function sayQuestion(id) {
+  say(currentQuestion, () => questionDone(id));
+  // In case the voice never says it has finished
+  setTimeout(() => questionDone(id), 20000);
+}
+
+// The question has been said: now the countdown runs
+function questionDone(id) {
+  if (id !== askId || !asking) return;
+  asking = false;
+  stopSaying();
+  if (state !== 'STOPPED') return;
+  updateUi();
+  if (autoNext()) {
+    if (countdown <= 0) startPlaying();
+    else tickTimer = setTimeout(tick, 1000);
+  }
+}
+
+function cancelQuestion() {
+  askId++;
+  asking = false;
+  stopSaying();
+}
+
+// Says the words: in the ElevenLabs voice if it has been made, otherwise in the computer's own voice
+async function say(text, done) {
+  stopSaying();
+  const token = sayToken;
+  const finish = () => {
+    if (token !== sayToken) return;
+    stopSaying();
+    done();
+  };
+  const url = await window.desktop.voiceUrl(voiceId, text);
+  if (token !== sayToken) return;
+  if (url) {
+    questionAudio.src = url;
+    questionAudio.onended = finish;
+    try {
+      await questionAudio.play();
+      return;
+    } catch {
+      if (token !== sayToken) return;
+      questionAudio.onended = null;
+    }
+  }
+  if (!window.speechSynthesis) { finish(); return; }
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = /[぀-ヿ一-鿿]/.test(text) ? 'ja-JP' : 'en-US';
+  u.onend = finish;
+  u.onerror = finish;
+  speechSynthesis.speak(u);
+}
+
+function stopSaying() {
+  sayToken++;
+  questionAudio.onended = null;
+  questionAudio.pause();
+  if (window.speechSynthesis) speechSynthesis.cancel();
+}
+
+function saveQuestions() {
+  questions = [...new Set($('questions').value.split('\n').map((q) => q.trim()).filter(Boolean))];
+  $('questions').value = questions.join('\n');
+  saveSettings();
+  makeVoices();
+}
+
+// Says one of the questions now, to hear how it sounds
+function tryQuestion() {
+  if (asking) return;
+  saveQuestions();
+  if (questions.length === 0) { toast('Write some questions first'); return; }
+  say(questions[Math.floor(Math.random() * questions.length)], () => {});
+}
+
+let makingVoices = false;
+let makeAgain = false;
+let voicesMade = 0;
+let voicesToMake = 0;
+let voiceError = null;
+
+// Makes the ElevenLabs sound of each question that doesn't have one yet, one at a time,
+// and throws away the sounds no longer needed. Made once, they work without internet.
+async function makeVoices() {
+  if (makingVoices) { makeAgain = true; return; }
+  makingVoices = true;
+  try {
+    do {
+      makeAgain = false;
+      voiceError = null;
+      const key = elevenKey;
+      const voice = voiceId;
+      const list = [...questions];
+      await window.desktop.voiceTidy(voice, list);
+      const todo = [];
+      for (const q of list) if (!(await window.desktop.voiceUrl(voice, q))) todo.push(q);
+      voicesMade = 0;
+      voicesToMake = key ? todo.length : 0;
+      showVoice();
+      for (const q of voicesToMake ? todo : []) {
+        if (makeAgain) break;
+        const r = await window.desktop.voiceMake(key, voice, q);
+        if (r.error) { voiceError = r.error; break; }
+        voicesMade++;
+        showVoice();
+      }
+    } while (makeAgain);
+  } finally {
+    makingVoices = false;
+    showVoice();
+  }
+}
+
+async function showVoice() {
+  const menu = $('voice');
+  if (![...menu.options].some((o) => o.value === voiceId)) {
+    menu.replaceChildren(new Option(voiceName, voiceId));
+  }
+  menu.value = voiceId;
+  let ready = 0;
+  for (const q of questions) if (await window.desktop.voiceUrl(voiceId, q)) ready++;
+  let status;
+  if (makingVoices && voicesToMake > 0) {
+    status = `Making the ElevenLabs voice… ${voicesMade}/${voicesToMake}`;
+  } else if (voiceError) {
+    status = `Couldn't make the voice: ${voiceError}\nThe computer's own voice is used for now. Press “Save” next to the key to try again.`;
+  } else if (questions.length === 0) {
+    status = 'No questions yet: write some above.';
+  } else if (ready === questions.length) {
+    status = `ElevenLabs voice ready for all ${ready} questions (works without internet).`;
+  } else if (!elevenKey) {
+    status = "Using the computer's own voice. Add an ElevenLabs key for a nicer one.";
+  } else {
+    status = `ElevenLabs voice ready for ${ready} of ${questions.length} questions.`;
+  }
+  $('voiceStatus').textContent = status;
+}
+
+// Fills the Voice menu with the voices on the ElevenLabs account
+async function loadVoices() {
+  if (!elevenKey) { toast('Add your ElevenLabs key first'); return; }
+  toast('Getting your voices…');
+  const r = await window.desktop.voiceList(elevenKey);
+  if (r.error) { toast("Couldn't get the voices: " + r.error, 4000); return; }
+  const menu = $('voice');
+  menu.replaceChildren(...r.voices.map((v) => new Option(v.name, v.id)));
+  if (!r.voices.some((v) => v.id === voiceId)) menu.prepend(new Option(voiceName, voiceId));
+  menu.value = voiceId;
+  toast(r.voices.length + ' voices: pick one from the Voice menu');
 }
 
 // ---------- Sound pads ----------
@@ -1042,4 +1312,5 @@ updateUi();
 if (songs.length > 0) preparePlayer(0).then(updateUi);
 if (mode === 'switch' && startAt === 'catchy') findCatchyParts();
 loadPads();
+makeVoices();
 setInterval(updateProgress, 500);

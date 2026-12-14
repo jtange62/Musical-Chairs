@@ -12,4 +12,8 @@ contextBridge.exposeInMainWorld('desktop', {
   padDelete: (i) => ipcRenderer.invoke('pad-delete', i),
   padsClear: () => ipcRenderer.invoke('pads-clear'),
   padMenu: (n) => ipcRenderer.invoke('pad-menu', n),
+  voiceUrl: (voice, text) => ipcRenderer.invoke('voice-url', voice, text),
+  voiceMake: (key, voice, text) => ipcRenderer.invoke('voice-make', key, voice, text),
+  voiceList: (key) => ipcRenderer.invoke('voice-list', key),
+  voiceTidy: (voice, texts) => ipcRenderer.invoke('voice-tidy', voice, texts),
 });

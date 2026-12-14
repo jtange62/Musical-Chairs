@@ -90,6 +90,21 @@
   #editRow button { height: 40px; font-size: 15px; background: rgba(255, 255, 255, 0.3); color: #fff; }
   #editRow button:hover { background: rgba(255, 255, 255, 0.45); }
   #padsHint { font-size: 13px; opacity: 0.8; padding-top: 6px; }
+  #big.question { font-size: 44px; overflow-wrap: anywhere; }
+  #questionsBox { padding-bottom: 8px; }
+  #questionsBox .hint { font-size: 14px; opacity: 0.85; padding: 4px 0; white-space: pre-line; }
+  #questions {
+    width: 100%; font: inherit; font-size: 16px; padding: 6px 8px; resize: vertical;
+    border: none; border-radius: 6px; background: rgba(255, 255, 255, 0.92); color: #222;
+  }
+  .smallRow button { height: 40px; font-size: 15px; }
+  .fieldRow { display: flex; align-items: center; gap: 8px; padding-top: 8px; font-size: 16px; }
+  .fieldRow input, .fieldRow select {
+    flex: 1; min-width: 0; height: 40px; font: inherit; font-size: 15px; padding: 0 8px;
+    border: none; border-radius: 6px; background: rgba(255, 255, 255, 0.92); color: #222;
+  }
+  .fieldRow button { height: 40px; padding: 0 14px; font-size: 15px; }
+  #voiceStatus { cursor: default; }
   #toast {
     position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
     background: rgba(0, 0, 0, 0.8); padding: 10px 18px; border-radius: 20px;
@@ -138,6 +153,27 @@
     <span class="name" id="mySoundsName"></span>
     <button id="addSounds">Add sounds…</button>
     <button id="clearSounds">Clear</button>
+  </div>
+  <label class="switch">🗣 Say a question at each stop <input id="questionsOn" type="checkbox"></label>
+  <div id="questionsBox">
+    <div class="hint">Questions, one on each line. At each stop one is picked at random and said out loud.</div>
+    <textarea id="questions" rows="6" placeholder="Show me a happy face!"></textarea>
+    <div class="row smallRow">
+      <button id="saveQuestions">Save questions</button>
+      <button id="tryQuestion">🔊 Try one</button>
+      <button id="starterQuestions">Starter list</button>
+    </div>
+    <div class="fieldRow">
+      ElevenLabs key
+      <input id="elevenKey" type="password" placeholder="sk_…" spellcheck="false">
+      <button id="saveKey">Save</button>
+    </div>
+    <div class="fieldRow">
+      Voice
+      <select id="voice"></select>
+      <button id="loadVoices">Get my voices</button>
+    </div>
+    <div id="voiceStatus" class="hint"></div>
   </div>
   <div id="startRow">
     <div class="label">Songs start at</div>

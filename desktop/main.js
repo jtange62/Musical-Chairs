@@ -1,4 +1,5 @@
 const { app, BrowserWindow, dialog, ipcMain, powerSaveBlocker } = require('electron');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
@@ -56,7 +57,7 @@ ipcMain.handle('confirm-reset', async () => {
     type: 'warning',
     title: 'Reset',
     message: 'Reset everything?',
-    detail: 'This clears your chosen music, settings, saved song spots and sound pads. Your music files are not deleted.',
+    detail: 'This clears your chosen music, settings, saved song spots, sound pads and questions. Your music files and ElevenLabs key are kept.',
     buttons: ['Reset', 'Cancel'],
     defaultId: 1,
     cancelId: 1,
@@ -89,6 +90,62 @@ ipcMain.handle('pad-menu', async (_e, n) => {
     cancelId: 2,
   });
   return ['record', 'delete', null][result.response];
+});
+
+// Spoken questions: each question in the ElevenLabs voice, made once and saved as
+// questions/<hash>.mp3 in the app's settings folder, so the game works without internet
+const VOICE_MODEL = 'eleven_multilingual_v2';  // speaks English, Japanese and more
+const ELEVEN = 'https://api.elevenlabs.io/v1/';
+const questionsDir = () => path.join(app.getPath('userData'), 'questions');
+function voiceFile(voice, text) {
+  const hash = crypto.createHash('sha1').update(`${voice}\n${VOICE_MODEL}\n${text}`).digest('hex');
+  return path.join(questionsDir(), hash + '.mp3');
+}
+// A short, readable reason for a refused request
+async function elevenError(res) {
+  try {
+    const detail = (await res.json()).detail;
+    const message = typeof detail === 'string' ? detail : detail && detail.message;
+    if (message) return message;
+  } catch { /* not JSON */ }
+  return res.status === 401 ? "ElevenLabs didn't accept the key" : 'ElevenLabs error ' + res.status;
+}
+ipcMain.handle('voice-url', async (_e, voice, text) => {
+  const f = voiceFile(voice, text);
+  try { await fs.promises.access(f); return pathToFileURL(f).href; } catch { return null; }
+});
+ipcMain.handle('voice-make', async (_e, key, voice, text) => {
+  let res;
+  try {
+    res = await fetch(`${ELEVEN}text-to-speech/${encodeURIComponent(voice)}?output_format=mp3_44100_128`, {
+      method: 'POST',
+      headers: { 'xi-api-key': key, 'Content-Type': 'application/json', Accept: 'audio/mpeg' },
+      body: JSON.stringify({ text, model_id: VOICE_MODEL }),
+    });
+  } catch { return { error: 'no internet connection.' }; }
+  if (!res.ok) return { error: await elevenError(res) };
+  const f = voiceFile(voice, text);
+  await fs.promises.mkdir(questionsDir(), { recursive: true });
+  await fs.promises.writeFile(f + '.part', Buffer.from(await res.arrayBuffer()));
+  await fs.promises.rename(f + '.part', f);
+  return { ok: true };
+});
+ipcMain.handle('voice-list', async (_e, key) => {
+  let res;
+  try {
+    res = await fetch(ELEVEN + 'voices', { headers: { 'xi-api-key': key } });
+  } catch { return { error: 'no internet connection' }; }
+  if (!res.ok) return { error: await elevenError(res) };
+  const { voices = [] } = await res.json();
+  return { voices: voices.map((v) => ({ id: v.voice_id, name: v.name || 'Voice' })) };
+});
+// Throws away the sounds of questions no longer on the list (or in another voice)
+ipcMain.handle('voice-tidy', async (_e, voice, texts) => {
+  const keep = new Set(texts.map((t) => path.basename(voiceFile(voice, t))));
+  let names = [];
+  try { names = await fs.promises.readdir(questionsDir()); } catch { return; }
+  await Promise.all(names.filter((n) => !keep.has(n))
+    .map((n) => fs.promises.rm(path.join(questionsDir(), n), { force: true })));
 });
 
 ipcMain.handle('file-url', (_e, p) => pathToFileURL(p).href);

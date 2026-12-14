@@ -24,12 +24,16 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.OpenableColumns;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -38,11 +42,17 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.Random;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -147,6 +157,35 @@ public class MainActivity extends Activity {
     private Button editPadsButton;
     private TextView padsHint;
 
+    // Spoken questions: one is said out loud at each stop, and the countdown waits for it
+    private boolean questionsOn = false;
+    private final List<String> questions = new ArrayList<>();
+    private final List<String> questionBag = new ArrayList<>();  // still to ask this round, in random order
+    private String lastQuestion = null;
+    private String currentQuestion = null;  // on the STOP screen
+    private boolean asking = false;         // being said now; the countdown waits
+    private boolean askAgain = false;       // cut short by Pause: say it again on Resume
+    private int askId = 0;
+    private String elevenKey = "";
+    private String voiceId = Voices.DEFAULT_VOICE;
+    private String voiceName = Voices.DEFAULT_NAME;
+    private TextToSpeech tts;               // the tablet's own voice, when there is no ElevenLabs one
+    private boolean ttsReady = false;
+    private int utterance = 0;
+    private String sayingId = null;
+    private Runnable sayDone = null;
+    private MediaPlayer questionPlayer;
+    private final ExecutorService voiceWorker = Executors.newSingleThreadExecutor();
+    private boolean makingVoices = false;
+    private boolean makeAgain = false;
+    private int voicesMade = 0;
+    private int voicesToMake = 0;
+    private String voiceError = null;
+    private Switch questionsSwitch;
+    private Button questionsButton;
+    private Button voiceButton;
+    private TextView voiceStatus;
+
     // The pad being recorded (the recording thread checks stop/cancel)
     private static final class Recording {
         final int pad;
@@ -213,11 +252,13 @@ public class MainActivity extends Activity {
             requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 1);
         }
 
+        setUpVoice();
         buildUi();
         setUpPads();
         if (!songs.isEmpty()) preparePlayer(0);
         updateUi();
         if (switchMode && startAt.equals("catchy")) findCatchyParts();
+        makeVoices();
     }
 
     // Reads the saved settings; anything not saved gets its default
@@ -239,6 +280,19 @@ public class MainActivity extends Activity {
         if (!sounds.isEmpty()) {
             for (String u : sounds.split("\n")) mySounds.add(Uri.parse(u));
         }
+        questionsOn = prefs.getBoolean("questionsOn", false);
+        questions.clear();
+        questionBag.clear();
+        if (prefs.contains("questions")) {
+            String q = prefs.getString("questions", "");
+            if (!q.isEmpty()) Collections.addAll(questions, q.split("\n"));
+        } else {
+            Collections.addAll(questions, Voices.STARTER);
+        }
+        // The ElevenLabs key and voice are kept through Reset (see resetToDefaults)
+        elevenKey = prefs.getString("elevenKey", "");
+        voiceId = prefs.getString("voiceId", Voices.DEFAULT_VOICE);
+        voiceName = prefs.getString("voiceName", Voices.DEFAULT_NAME);
     }
 
     @Override
@@ -400,7 +454,7 @@ public class MainActivity extends Activity {
         Button reset = button("Reset", 18);
         reset.setOnClickListener(v -> new AlertDialog.Builder(this)
                 .setTitle("Reset everything?")
-                .setMessage("This clears your chosen music, settings, saved song spots and sound pads. Your music files are not deleted.")
+                .setMessage("This clears your chosen music, settings, saved song spots, sound pads and questions. Your music files and ElevenLabs key are kept.")
                 .setPositiveButton("Reset", (d, w) -> resetToDefaults())
                 .setNegativeButton("Cancel", null)
                 .show());
@@ -492,7 +546,7 @@ public class MainActivity extends Activity {
             if (state == State.STOPPED) {
                 handler.removeCallbacks(tickRunnable);
                 countdown = restTime;
-                if (autoRestart) handler.postDelayed(tickRunnable, 1000);
+                if (autoRestart && !asking) handler.postDelayed(tickRunnable, 1000);
                 updateUi();
             } else if (state == State.PAUSED && pausedFrom == State.STOPPED) {
                 countdown = restTime;
@@ -531,6 +585,43 @@ public class MainActivity extends Activity {
         mySoundsRow.addView(clearSoundsButton, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(52)));
         root.addView(mySoundsRow);
         showSounds();
+
+        questionsSwitch = new Switch(this);
+        questionsSwitch.setText("🗣 Say a question at each stop");
+        questionsSwitch.setTextColor(Color.WHITE);
+        questionsSwitch.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        questionsSwitch.setChecked(questionsOn);
+        questionsSwitch.setPadding(0, dp(12), 0, dp(8));
+        questionsSwitch.setOnCheckedChangeListener((b, checked) -> {
+            questionsOn = checked;
+            prefs.edit().putBoolean("questionsOn", questionsOn).apply();
+            showQuestions();
+        });
+        root.addView(questionsSwitch);
+        LinearLayout questionRow = new LinearLayout(this);
+        questionRow.setOrientation(LinearLayout.HORIZONTAL);
+        questionsButton = button("", 15);
+        questionsButton.setOnClickListener(v -> editQuestions());
+        questionRow.addView(questionsButton, new LinearLayout.LayoutParams(0, dp(52), 1));
+        Button tryQuestion = button("🔊 Try one", 15);
+        tryQuestion.setOnClickListener(v -> tryQuestion());
+        questionRow.addView(tryQuestion, new LinearLayout.LayoutParams(0, dp(52), 1));
+        root.addView(questionRow);
+        LinearLayout voiceRow = new LinearLayout(this);
+        voiceRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button keyButton = button("ElevenLabs key…", 15);
+        keyButton.setOnClickListener(v -> editKey());
+        voiceRow.addView(keyButton, new LinearLayout.LayoutParams(0, dp(52), 1));
+        voiceButton = button("", 15);
+        voiceButton.setOnClickListener(v -> chooseVoice());
+        voiceRow.addView(voiceButton, new LinearLayout.LayoutParams(0, dp(52), 1));
+        root.addView(voiceRow);
+        voiceStatus = text(13, false);
+        voiceStatus.setAlpha(0.8f);
+        voiceStatus.setPadding(0, dp(4), 0, dp(4));
+        voiceStatus.setOnClickListener(v -> { if (voiceError != null) makeVoices(); });
+        root.addView(voiceStatus);
+        showQuestions();
 
         startRow = new LinearLayout(this);
         startRow.setOrientation(LinearLayout.VERTICAL);
@@ -695,9 +786,9 @@ public class MainActivity extends Activity {
                 break;
             case STOPPED:
                 bg = COLOR_STOP;
-                bigText.setText("STOP!\n🪑");
-                subText.setText(autoNext()
-                        ? (switchMode ? "Next song in " : "Music in ") + countdown + "…"
+                bigText.setText(currentQuestion != null ? currentQuestion : "STOP!\n🪑");
+                subText.setText(asking ? "STOP! 👂 Listen…"
+                        : autoNext() ? (switchMode ? "Next song in " : "Music in ") + countdown + "…"
                         : "Tap “Play” when ready");
                 mainButton.setText("Play now");
                 break;
@@ -805,6 +896,9 @@ public class MainActivity extends Activity {
         handler.removeCallbacks(stopRunnable);
         cancelSwitch();
         hushStopSound();
+        cancelQuestion();
+        askAgain = false;
+        currentQuestion = null;
         // After the STOP screen in "Switch songs", carry on with a different song
         if (switchMode && state == State.STOPPED && !preparePlayer(pickNext())) return;
         if (player == null && !preparePlayer(songIndex)) return;
@@ -826,7 +920,8 @@ public class MainActivity extends Activity {
     // The random moment: stop (musical chairs, or "Switch songs" with a stop), or fade to the next song.
     private void switchTime() {
         handler.removeCallbacks(stopRunnable);
-        if (switchMode && switchPause == 0) {
+        // A question needs a stop, even when songs otherwise fade straight into each other
+        if (switchMode && switchPause == 0 && !askingQuestions()) {
             fadeStep = 0;
             handler.post(fadeRunnable);
         } else {
@@ -898,8 +993,16 @@ public class MainActivity extends Activity {
         playStopSound();
         state = State.STOPPED;
         countdown = switchMode ? switchPause : restTime;
+        currentQuestion = askingQuestions() ? nextQuestion() : null;
+        if (currentQuestion != null) {
+            // Say the question once the stop sound has rung (a long sound file: up to 4 s of it)
+            int wait = sfxPlayer != null ? Math.max(500, Math.min(sfxPlayer.getDuration(), 4000)) : 1200;
+            asking = true;
+            int id = ++askId;
+            handler.postDelayed(() -> { if (id == askId) sayQuestion(id); }, wait);
+        }
         updateUi();
-        if (autoNext()) handler.postDelayed(tickRunnable, 1000);
+        if (autoNext() && !asking) handler.postDelayed(tickRunnable, 1000);
     }
 
     private void pauseGame() {
@@ -909,6 +1012,9 @@ public class MainActivity extends Activity {
             if (player != null && player.isPlaying()) player.pause();
         } else if (state == State.STOPPED) {
             handler.removeCallbacks(tickRunnable);
+            // Stop talking; Resume says the question again
+            askAgain = asking;
+            cancelQuestion();
         }
         pausedFrom = state;
         state = State.PAUSED;
@@ -918,8 +1024,13 @@ public class MainActivity extends Activity {
     private void resumeGame() {
         if (pausedFrom == State.STOPPED) {
             state = State.STOPPED;
+            if (askAgain && currentQuestion != null) {
+                askAgain = false;
+                asking = true;
+                sayQuestion(++askId);
+            }
             updateUi();
-            if (autoNext()) handler.postDelayed(tickRunnable, 1000);
+            if (autoNext() && !asking) handler.postDelayed(tickRunnable, 1000);
         } else {
             startPlaying();
         }
@@ -927,6 +1038,9 @@ public class MainActivity extends Activity {
 
     private void resetGame() {
         hushStopSound();
+        cancelQuestion();
+        askAgain = false;
+        currentQuestion = null;
         handler.removeCallbacks(stopRunnable);
         handler.removeCallbacks(tickRunnable);
         cancelSwitch();
@@ -945,8 +1059,16 @@ public class MainActivity extends Activity {
         songs.clear();
         songIndex = 0;
         positions.clear();
-        prefs.edit().clear().apply();
+        // Everything goes back to how it was on install, except the ElevenLabs key and voice
+        prefs.edit().clear()
+                .putString("elevenKey", elevenKey)
+                .putString("voiceId", voiceId)
+                .putString("voiceName", voiceName)
+                .apply();
         loadSettings();
+        questionsSwitch.setChecked(questionsOn);
+        showQuestions();
+        makeVoices();
         for (Runnable refresh : stepperRefreshers) refresh.run();
         autoSwitch.setChecked(autoRestart);
         showSounds();
@@ -957,6 +1079,329 @@ public class MainActivity extends Activity {
         showMode();
         updateUi();
         Toast.makeText(this, "Reset to defaults", Toast.LENGTH_SHORT).show();
+    }
+
+    // ---------- Spoken questions ----------
+
+    private boolean askingQuestions() {
+        return questionsOn && !questions.isEmpty();
+    }
+
+    // Every question once, in random order, then a new round (never the same one twice in a row)
+    private String nextQuestion() {
+        questionBag.retainAll(questions);
+        if (questionBag.isEmpty()) {
+            questionBag.addAll(questions);
+            Collections.shuffle(questionBag, random);
+            if (questionBag.size() > 1 && questionBag.get(0).equals(lastQuestion)) {
+                Collections.swap(questionBag, 0, questionBag.size() - 1);
+            }
+        }
+        lastQuestion = questionBag.remove(0);
+        return lastQuestion;
+    }
+
+    private void sayQuestion(int id) {
+        say(currentQuestion, () -> questionDone(id));
+        // In case the voice never says it has finished
+        handler.postDelayed(() -> questionDone(id), 20000);
+    }
+
+    // The question has been said: now the countdown runs
+    private void questionDone(int id) {
+        if (id != askId || !asking) return;
+        asking = false;
+        stopSaying();
+        if (state != State.STOPPED) return;
+        updateUi();
+        if (autoNext()) {
+            if (countdown <= 0) startPlaying();
+            else handler.postDelayed(tickRunnable, 1000);
+        }
+    }
+
+    private void cancelQuestion() {
+        askId++;
+        asking = false;
+        stopSaying();
+    }
+
+    private void setUpVoice() {
+        tts = new TextToSpeech(this, status -> ttsReady = status == TextToSpeech.SUCCESS);
+        tts.setAudioAttributes(new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build());
+        tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+            @Override public void onStart(String id) { }
+            @Override public void onDone(String id) { handler.post(() -> finishSaying(id)); }
+            @Override public void onError(String id) { handler.post(() -> finishSaying(id)); }
+        });
+    }
+
+    // Says the words: in the ElevenLabs voice if it has been made, otherwise in the tablet's own voice
+    private void say(String text, Runnable done) {
+        stopSaying();
+        File f = Voices.file(voicesDir(), voiceId, text);
+        if (f.exists()) {
+            MediaPlayer mp = new MediaPlayer();
+            try {
+                mp.setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build());
+                mp.setDataSource(f.getPath());
+                mp.prepare();
+                mp.setOnCompletionListener(x -> {
+                    if (questionPlayer != x) return;
+                    stopSaying();
+                    done.run();
+                });
+                questionPlayer = mp;
+                mp.start();
+                return;
+            } catch (IOException | RuntimeException e) {
+                questionPlayer = null;
+                mp.release();
+            }
+        }
+        if (!ttsReady) {
+            handler.post(done);
+            return;
+        }
+        String id = "q" + (++utterance);
+        sayingId = id;
+        sayDone = done;
+        tts.setLanguage(text.matches("(?s).*[\\u3040-\\u30ff\\u4e00-\\u9fff].*") ? Locale.JAPAN : Locale.US);
+        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id);
+    }
+
+    private void finishSaying(String id) {
+        if (!id.equals(sayingId)) return;
+        Runnable done = sayDone;
+        sayingId = null;
+        sayDone = null;
+        if (done != null) done.run();
+    }
+
+    private void stopSaying() {
+        if (questionPlayer != null) {
+            questionPlayer.release();
+            questionPlayer = null;
+        }
+        if (sayingId != null && tts != null) tts.stop();
+        sayingId = null;
+        sayDone = null;
+    }
+
+    private File voicesDir() {
+        File d = new File(getFilesDir(), "questions");
+        d.mkdirs();
+        return d;
+    }
+
+    // Makes the ElevenLabs sound of each question that doesn't have one yet, one at a time in the
+    // background, and throws away the sounds no longer needed. Made once, they work without internet.
+    private void makeVoices() {
+        if (makingVoices) {
+            makeAgain = true;
+            return;
+        }
+        voiceError = null;
+        String key = elevenKey;
+        String voice = voiceId;
+        File dir = voicesDir();
+        Set<String> keep = new HashSet<>();
+        List<String> todo = new ArrayList<>();
+        for (String q : questions) {
+            File f = Voices.file(dir, voice, q);
+            keep.add(f.getName());
+            if (!f.exists()) todo.add(q);
+        }
+        File[] old = dir.listFiles();
+        if (old != null) for (File f : old) if (!keep.contains(f.getName())) f.delete();
+        if (key.isEmpty() || todo.isEmpty()) {
+            showQuestions();
+            return;
+        }
+        makingVoices = true;
+        voicesMade = 0;
+        voicesToMake = todo.size();
+        showQuestions();
+        voiceWorker.execute(() -> {
+            String error = null;
+            for (String q : todo) {
+                try {
+                    byte[] mp3 = Voices.speak(key, voice, q);
+                    File f = Voices.file(dir, voice, q);
+                    File part = new File(dir, f.getName() + ".part");
+                    try (FileOutputStream out = new FileOutputStream(part)) { out.write(mp3); }
+                    if (!part.renameTo(f)) part.delete();
+                } catch (java.net.UnknownHostException e) {
+                    error = "no internet connection.";
+                    break;
+                } catch (IOException e) {
+                    error = e.getMessage() != null ? e.getMessage() : "no internet connection?";
+                    break;
+                }
+                handler.post(() -> {
+                    voicesMade++;
+                    showQuestions();
+                });
+            }
+            String failed = error;
+            handler.post(() -> {
+                makingVoices = false;
+                if (makeAgain) {
+                    makeAgain = false;
+                    makeVoices();
+                } else {
+                    voiceError = failed;
+                    showQuestions();
+                }
+            });
+        });
+    }
+
+    private void showQuestions() {
+        questionsButton.setText("✏️ Questions (" + questions.size() + ")");
+        voiceButton.setText("Voice: " + voiceName + "  ▾");
+        int ready = 0;
+        File dir = voicesDir();
+        for (String q : questions) if (Voices.file(dir, voiceId, q).exists()) ready++;
+        String status;
+        if (makingVoices) {
+            status = "Making the ElevenLabs voice… " + voicesMade + "/" + voicesToMake;
+        } else if (voiceError != null) {
+            status = "Couldn't make the voice: " + voiceError
+                    + "\nThe tablet's own voice is used for now. Tap here to try again.";
+        } else if (questions.isEmpty()) {
+            status = "No questions yet: tap “Questions” to write some.";
+        } else if (ready == questions.size()) {
+            status = "ElevenLabs voice ready for all " + ready + " questions (works without internet).";
+        } else if (elevenKey.isEmpty()) {
+            status = "Using the tablet's own voice. Add an ElevenLabs key for a nicer one.";
+        } else {
+            status = "ElevenLabs voice ready for " + ready + " of " + questions.size() + " questions.";
+        }
+        voiceStatus.setText(status);
+    }
+
+    private LinearLayout padded(View v) {
+        LinearLayout box = new LinearLayout(this);
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+        box.addView(v, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        return box;
+    }
+
+    private void editQuestions() {
+        EditText box = new EditText(this);
+        box.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        box.setMinLines(6);
+        box.setGravity(Gravity.TOP | Gravity.START);
+        box.setHint("Show me a happy face!");
+        box.setText(android.text.TextUtils.join("\n", questions));
+        new AlertDialog.Builder(this)
+                .setTitle("Questions")
+                .setMessage("One question on each line. At each stop one is picked at random and said out loud.")
+                .setView(padded(box))
+                .setPositiveButton("Save", (d, w) -> saveQuestions(box.getText().toString()))
+                .setNeutralButton("Starter list", (d, w) -> new AlertDialog.Builder(this)
+                        .setTitle("Use the starter list?")
+                        .setMessage("This replaces your questions with the app's starter list.")
+                        .setPositiveButton("Replace", (d2, w2) ->
+                                saveQuestions(android.text.TextUtils.join("\n", Voices.STARTER)))
+                        .setNegativeButton("Cancel", null)
+                        .show())
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void saveQuestions(String text) {
+        Set<String> list = new LinkedHashSet<>();
+        for (String line : text.split("\n")) {
+            String q = line.trim();
+            if (!q.isEmpty()) list.add(q);
+        }
+        questions.clear();
+        questions.addAll(list);
+        prefs.edit().putString("questions", android.text.TextUtils.join("\n", questions)).apply();
+        makeVoices();
+    }
+
+    private void editKey() {
+        EditText box = new EditText(this);
+        box.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        box.setSingleLine(true);
+        box.setHint("sk_…");
+        box.setText(elevenKey);
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("ElevenLabs key")
+                .setMessage("Paste your ElevenLabs API key. It stays on this tablet. Each question is made "
+                        + "into speech once and saved, so the game itself works without internet.")
+                .setView(padded(box))
+                .setPositiveButton("Save", (d, w) -> setKey(box.getText().toString().trim()))
+                .setNegativeButton("Cancel", null);
+        if (!elevenKey.isEmpty()) b.setNeutralButton("Remove key", (d, w) -> setKey(""));
+        b.show();
+    }
+
+    private void setKey(String key) {
+        elevenKey = key;
+        prefs.edit().putString("elevenKey", elevenKey).apply();
+        makeVoices();
+    }
+
+    private void chooseVoice() {
+        if (elevenKey.isEmpty()) {
+            Toast.makeText(this, "Add your ElevenLabs key first", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Toast.makeText(this, "Getting your voices…", Toast.LENGTH_SHORT).show();
+        String key = elevenKey;
+        new Thread(() -> {
+            try {
+                List<String[]> voices = Voices.list(key);
+                handler.post(() -> voiceMenu(voices));
+            } catch (IOException e) {
+                String why = e instanceof java.net.UnknownHostException ? "no internet connection" : e.getMessage();
+                handler.post(() -> Toast.makeText(this, "Couldn't get the voices: " + why,
+                        Toast.LENGTH_LONG).show());
+            }
+        }).start();
+    }
+
+    private void voiceMenu(List<String[]> voices) {
+        if (isFinishing() || voices.isEmpty()) return;
+        String[] names = new String[voices.size()];
+        int checked = -1;
+        for (int i = 0; i < names.length; i++) {
+            names[i] = voices.get(i)[1];
+            if (voices.get(i)[0].equals(voiceId)) checked = i;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Voice")
+                .setSingleChoiceItems(names, checked, (d, which) -> {
+                    voiceId = voices.get(which)[0];
+                    voiceName = voices.get(which)[1];
+                    prefs.edit().putString("voiceId", voiceId).putString("voiceName", voiceName).apply();
+                    d.dismiss();
+                    makeVoices();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    // Says one of the questions now, to hear how it sounds
+    private void tryQuestion() {
+        if (asking) return;
+        if (questions.isEmpty()) {
+            Toast.makeText(this, "Write some questions first", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        say(questions.get(random.nextInt(questions.size())), () -> { });
     }
 
     // ---------- Sound pads ----------
@@ -1434,6 +1879,9 @@ public class MainActivity extends Activity {
         setKeepAlive(false);
         releasePlayer();
         hushStopSound();
+        cancelQuestion();
+        voiceWorker.shutdownNow();
+        if (tts != null) tts.shutdown();
         cancelRecording();
         if (soundPool != null) soundPool.release();
         super.onDestroy();
