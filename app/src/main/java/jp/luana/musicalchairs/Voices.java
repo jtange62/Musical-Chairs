@@ -20,7 +20,8 @@ import org.json.JSONObject;
 // (the same as the Windows app's)
 final class Voices {
 
-    static final String MODEL = "eleven_multilingual_v2";  // speaks English, Japanese and more
+    // Eleven v4: speaks English, Japanese and more, and follows audio tags such as [whispers] or [excited]
+    static final String MODEL = "eleven_v4";
     static final String DEFAULT_VOICE = "EXAVITQu4vr4xnSDxMaL";
     static final String DEFAULT_NAME = "Sarah";
     static final String[] STARTER = {
@@ -31,6 +32,13 @@ final class Voices {
     private static final String API = "https://api.elevenlabs.io/v1/";
 
     private Voices() { }
+
+    // The question without its audio tags ("[whispers] Tiptoe!" -> "Tiptoe!"): for the screen and
+    // for the tablet's own voice, which would read the tags out loud
+    static String shown(String text) {
+        String words = text.replaceAll("\\[[^\\]]*\\]", " ").replaceAll("\\s+", " ").trim();
+        return words.isEmpty() ? text : words;
+    }
 
     // The saved sound for this question in this voice (it may not be made yet)
     static File file(File dir, String voice, String text) {

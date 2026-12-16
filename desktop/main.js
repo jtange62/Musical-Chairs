@@ -94,7 +94,8 @@ ipcMain.handle('pad-menu', async (_e, n) => {
 
 // Spoken questions: each question in the ElevenLabs voice, made once and saved as
 // questions/<hash>.mp3 in the app's settings folder, so the game works without internet
-const VOICE_MODEL = 'eleven_multilingual_v2';  // speaks English, Japanese and more
+// Eleven v4: speaks English, Japanese and more, and follows audio tags such as [whispers] or [excited]
+const VOICE_MODEL = 'eleven_v4';
 const ELEVEN = 'https://api.elevenlabs.io/v1/';
 const questionsDir = () => path.join(app.getPath('userData'), 'questions');
 function voiceFile(voice, text) {

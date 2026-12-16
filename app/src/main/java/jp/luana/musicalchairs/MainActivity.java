@@ -798,7 +798,7 @@ public class MainActivity extends Activity {
                 break;
             case STOPPED:
                 bg = COLOR_STOP;
-                bigText.setText(currentQuestion != null ? currentQuestion : "STOP!\n🪑");
+                bigText.setText(currentQuestion != null ? Voices.shown(currentQuestion) : "STOP!\n🪑");
                 subText.setText(asking ? "STOP! 👂 Listen…"
                         : autoNext() ? (switchMode ? "Next song in " : "Music in ") + countdown + "…"
                         : "Tap “Play” when ready");
@@ -1194,8 +1194,9 @@ public class MainActivity extends Activity {
         String id = "q" + (++utterance);
         sayingId = id;
         sayDone = done;
-        tts.setLanguage(text.matches("(?s).*[\\u3040-\\u30ff\\u4e00-\\u9fff].*") ? Locale.JAPAN : Locale.US);
-        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id);
+        String words = Voices.shown(text);
+        tts.setLanguage(words.matches("(?s).*[\\u3040-\\u30ff\\u4e00-\\u9fff].*") ? Locale.JAPAN : Locale.US);
+        tts.speak(words, TextToSpeech.QUEUE_FLUSH, null, id);
     }
 
     private void finishSaying(String id) {
@@ -1327,7 +1328,10 @@ public class MainActivity extends Activity {
         box.setText(android.text.TextUtils.join("\n", questions));
         new AlertDialog.Builder(this)
                 .setTitle("Questions")
-                .setMessage("One question on each line. At each stop one is picked at random and said out loud.")
+                .setMessage("One question on each line. At each stop one is picked at random and said out loud.\n\n"
+                        + "Tip: add a feeling in square brackets, e.g. “[whispers] Tiptoe like a mouse!” "
+                        + "Try [excited], [curious], [mischievously], [laughs], [sighs], [crying]. The ElevenLabs voice acts it out; "
+                        + "the brackets aren't shown on screen.")
                 .setView(padded(box))
                 .setPositiveButton("Save", (d, w) -> saveQuestions(box.getText().toString()))
                 .setNeutralButton("Starter list", (d, w) -> new AlertDialog.Builder(this)

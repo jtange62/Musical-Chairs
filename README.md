@@ -58,6 +58,11 @@ countdown waits until the question has been said. Works in both modes; in
 Switch songs mode with a 0 s stop, it still stops for the question. Pause cuts
 the question short and Resume says it again.
 - Write the questions one per line (a starter list is there to begin with).
+- Feelings: put an audio tag in square brackets, e.g. `[whispers] Tiptoe like a
+  mouse!` or `[excited] Show me a happy face!` (also `[curious]`, `[laughs]`,
+  `[sighs]`, `[crying]`, `[mischievously]`). The ElevenLabs voice (Eleven v4
+  model) acts it out; the tags are not shown on screen and the built-in voice
+  skips them. "…" adds a pause, "!" adds energy, CAPITALS add emphasis.
 - Voice: paste an **ElevenLabs** API key and pick a voice. Each question is made
   into speech once and saved, so the game works without internet and doesn't
   use ElevenLabs credits at every stop. Changing a question or the voice makes

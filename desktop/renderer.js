@@ -363,7 +363,7 @@ function updateUi() {
     case 'STOPPED':
       bg = COLOR_STOP;
       if (currentQuestion) {
-        bigText.textContent = currentQuestion;
+        bigText.textContent = shownWords(currentQuestion);
         bigText.classList.add('question');
       } else {
         bigText.textContent = 'STOP!\n🪑';
@@ -666,6 +666,13 @@ let askId = 0;
 const questionAudio = new Audio();  // plays the saved ElevenLabs voice
 let sayToken = 0;
 
+// The question without its audio tags ("[whispers] Tiptoe!" -> "Tiptoe!"): for the screen and
+// for the computer's own voice, which would read the tags out loud
+function shownWords(text) {
+  const words = text.replace(/\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim();
+  return words || text;
+}
+
 function askingQuestions() {
   return questionsOn && questions.length > 0;
 }
@@ -735,8 +742,9 @@ async function say(text, done) {
     }
   }
   if (!window.speechSynthesis) { finish(); return; }
-  const u = new SpeechSynthesisUtterance(text);
-  u.lang = /[぀-ヿ一-鿿]/.test(text) ? 'ja-JP' : 'en-US';
+  const words = shownWords(text);
+  const u = new SpeechSynthesisUtterance(words);
+  u.lang = /[぀-ヿ一-鿿]/.test(words) ? 'ja-JP' : 'en-US';
   u.onend = finish;
   u.onerror = finish;
   speechSynthesis.speak(u);
