@@ -91,10 +91,12 @@ public class MainActivity extends Activity {
     // Settings (seconds)
     private int minPlay = 10;
     private int maxPlay = 30;
-    private int restTime = 10;
+    private int restTime = 10;           // freeze (STOP screen) at least...
+    private int restMax = 10;            // ...and at most: each stop picks a length in between
     private boolean autoRestart = true;
     private boolean switchMode = false;  // "Switch songs" instead of musical chairs
-    private int switchPause = 3;         // STOP screen between songs, 0 = fade straight over
+    private int switchPause = 3;         // STOP screen between songs at least, 0 = fade straight over...
+    private int switchPauseMax = 3;      // ...and at most
     // "Switch songs": where each song starts - "catchy" part, "random" spot, or "resume" where it left off
     private String startAt = "catchy";
     // Per song: {"starts": [seconds of the catchy part], "mark": seconds chosen by hand}
@@ -120,7 +122,9 @@ public class MainActivity extends Activity {
     private LinearLayout minRow;
     private LinearLayout maxRow;
     private LinearLayout restRow;
+    private LinearLayout restMaxRow;
     private LinearLayout pauseRow;
+    private LinearLayout pauseMaxRow;
     // Redraw each stepper's value after a reset to defaults
     private final List<Runnable> stepperRefreshers = new ArrayList<>();
     private Switch autoSwitch;
@@ -266,9 +270,11 @@ public class MainActivity extends Activity {
         minPlay = prefs.getInt("minPlay", 10);
         maxPlay = prefs.getInt("maxPlay", 30);
         restTime = prefs.getInt("restTime", 10);
+        restMax = prefs.getInt("restMax", restTime);  // before 1.6 the freeze was always the same length
         autoRestart = prefs.getBoolean("autoRestart", true);
         switchMode = prefs.getBoolean("switchMode", false);
         switchPause = prefs.getInt("switchPause", 3);
+        switchPauseMax = prefs.getInt("switchPauseMax", switchPause);
         startAt = prefs.getString("startAt", "catchy");
         try {
             highlights = new JSONObject(prefs.getString("highlights", "{}"));
@@ -526,12 +532,16 @@ public class MainActivity extends Activity {
 
         minRow = stepper("", () -> minPlay, v -> minPlay = v, 3, 300, 1);
         maxRow = stepper("", () -> maxPlay, v -> maxPlay = v, 3, 300, 1);
-        restRow = stepper("Stop time before restart", () -> restTime, v -> restTime = v, 1, 120, 1);
+        restRow = stepper("Freeze at least", () -> restTime, v -> restTime = v, 1, 120, 1);
+        restMaxRow = stepper("Freeze at most", () -> restMax, v -> restMax = v, 1, 120, 1);
         root.addView(minRow);
         root.addView(maxRow);
         root.addView(restRow);
-        pauseRow = stepper("Stop between songs", () -> switchPause, v -> switchPause = v, 0, 60, 1);
+        root.addView(restMaxRow);
+        pauseRow = stepper("Stop between songs at least", () -> switchPause, v -> switchPause = v, 0, 60, 1);
+        pauseMaxRow = stepper("Stop between songs at most", () -> switchPauseMax, v -> switchPauseMax = v, 0, 60, 1);
         root.addView(pauseRow);
+        root.addView(pauseMaxRow);
 
         Switch auto = new Switch(this);
         autoSwitch = auto;
@@ -545,11 +555,11 @@ public class MainActivity extends Activity {
             saveSettings();
             if (state == State.STOPPED) {
                 handler.removeCallbacks(tickRunnable);
-                countdown = restTime;
+                countdown = stopLength();
                 if (autoRestart && !asking) handler.postDelayed(tickRunnable, 1000);
                 updateUi();
             } else if (state == State.PAUSED && pausedFrom == State.STOPPED) {
-                countdown = restTime;
+                countdown = stopLength();
                 updateUi();
             }
         });
@@ -673,7 +683,9 @@ public class MainActivity extends Activity {
         ((TextView) minRow.getChildAt(0)).setText(switchMode ? "Switch song after at least" : "Music plays at least");
         ((TextView) maxRow.getChildAt(0)).setText(switchMode ? "Switch song after at most" : "Music plays at most");
         restRow.setVisibility(switchMode ? View.GONE : View.VISIBLE);
+        restMaxRow.setVisibility(switchMode ? View.GONE : View.VISIBLE);
         pauseRow.setVisibility(switchMode ? View.VISIBLE : View.GONE);
+        pauseMaxRow.setVisibility(switchMode ? View.VISIBLE : View.GONE);
         autoSwitch.setVisibility(switchMode ? View.GONE : View.VISIBLE);
         startRow.setVisibility(switchMode ? View.VISIBLE : View.GONE);
         Button[] startButtons = {startCatchy, startRandom, startResume};
@@ -920,18 +932,28 @@ public class MainActivity extends Activity {
     // The random moment: stop (musical chairs, or "Switch songs" with a stop), or fade to the next song.
     private void switchTime() {
         handler.removeCallbacks(stopRunnable);
+        int length = stopLength();
         // A question needs a stop, even when songs otherwise fade straight into each other
-        if (switchMode && switchPause == 0 && !askingQuestions()) {
+        if (switchMode && length == 0 && !askingQuestions()) {
             fadeStep = 0;
             handler.post(fadeRunnable);
         } else {
-            doStop();
+            doStop(length);
         }
     }
 
     // Whether the STOP countdown runs by itself ("Switch songs" always moves on)
     private boolean autoNext() {
         return switchMode || autoRestart;
+    }
+
+    // How long this stop lasts (s): a random length between the "at least" and "at most" settings
+    private int stopLength() {
+        int a = switchMode ? switchPause : restTime;
+        int b = switchMode ? switchPauseMax : restMax;
+        int lo = Math.min(a, b);
+        int hi = Math.max(a, b);
+        return lo + random.nextInt(hi - lo + 1);
     }
 
     // A random song other than the current one
@@ -987,12 +1009,12 @@ public class MainActivity extends Activity {
         handler.removeCallbacks(fadeRunnable);
     }
 
-    private void doStop() {
+    private void doStop(int length) {
         if (player != null && player.isPlaying()) player.pause();
         if (switchMode) savePosition();
         playStopSound();
         state = State.STOPPED;
-        countdown = switchMode ? switchPause : restTime;
+        countdown = length;
         currentQuestion = askingQuestions() ? nextQuestion() : null;
         if (currentQuestion != null) {
             // Say the question once the stop sound has rung (a long sound file: up to 4 s of it)
@@ -1865,9 +1887,11 @@ public class MainActivity extends Activity {
                 .putInt("minPlay", minPlay)
                 .putInt("maxPlay", maxPlay)
                 .putInt("restTime", restTime)
+                .putInt("restMax", restMax)
                 .putBoolean("autoRestart", autoRestart)
                 .putBoolean("switchMode", switchMode)
                 .putInt("switchPause", switchPause)
+                .putInt("switchPauseMax", switchPauseMax)
                 .putString("startAt", startAt)
                 .apply();
     }

@@ -32,7 +32,7 @@ function loadSetting(key, def) {
     return v === null ? def : JSON.parse(v);
   } catch { return def; }
 }
-let minPlay, maxPlay, restTime, autoRestart, mode, switchPause, startAt, highlights, stopSound, mySounds, padMode;
+let minPlay, maxPlay, restTime, restMax, autoRestart, mode, switchPause, switchPauseMax, startAt, highlights, stopSound, mySounds, padMode;
 let questionsOn, questions, elevenKey, voiceId, voiceName;
 const DEFAULT_VOICE = { id: 'EXAVITQu4vr4xnSDxMaL', name: 'Sarah' };
 const STARTER_QUESTIONS = [
@@ -44,9 +44,11 @@ function loadSettings() {
   minPlay = loadSetting('minPlay', 10);
   maxPlay = loadSetting('maxPlay', 30);
   restTime = loadSetting('restTime', 10);
+  restMax = loadSetting('restMax', restTime);  // before 1.6 the freeze was always the same length
   autoRestart = loadSetting('autoRestart', true);
   mode = loadSetting('mode', 'chairs');  // 'chairs' or 'switch'
   switchPause = loadSetting('switchPause', 3);  // STOP screen between songs, 0 = fade straight over
+  switchPauseMax = loadSetting('switchPauseMax', switchPause);
   // "Switch songs": where each song starts - 'catchy' part, 'random' spot, or 'resume' where it left off
   startAt = loadSetting('startAt', 'catchy');
   // Per song file: { starts: [seconds of the catchy part], mark: seconds chosen by hand }
@@ -70,9 +72,11 @@ function saveSettings() {
   localStorage.setItem('startAt', JSON.stringify(startAt));
   localStorage.setItem('mode', JSON.stringify(mode));
   localStorage.setItem('switchPause', JSON.stringify(switchPause));
+  localStorage.setItem('switchPauseMax', JSON.stringify(switchPauseMax));
   localStorage.setItem('minPlay', JSON.stringify(minPlay));
   localStorage.setItem('maxPlay', JSON.stringify(maxPlay));
   localStorage.setItem('restTime', JSON.stringify(restTime));
+  localStorage.setItem('restMax', JSON.stringify(restMax));
   localStorage.setItem('autoRestart', JSON.stringify(autoRestart));
   localStorage.setItem('stopSound', JSON.stringify(stopSound));
   localStorage.setItem('mySounds', JSON.stringify(mySounds));
@@ -111,14 +115,16 @@ function stepper(label, get, set, min, max, step) {
   return row;
 }
 
-let minRow, maxRow, restRow, pauseRow;
+let minRow, maxRow, restRow, restMaxRow, pauseRow, pauseMaxRow;
 
 function buildUi() {
   minRow = stepper('', () => minPlay, (v) => { minPlay = v; }, 3, 300, 1);
   maxRow = stepper('', () => maxPlay, (v) => { maxPlay = v; }, 3, 300, 1);
-  restRow = stepper('Stop time before restart', () => restTime, (v) => { restTime = v; }, 1, 120, 1);
-  pauseRow = stepper('Stop between songs', () => switchPause, (v) => { switchPause = v; }, 0, 60, 1);
-  $('steppers').append(minRow, maxRow, restRow, pauseRow);
+  restRow = stepper('Freeze at least', () => restTime, (v) => { restTime = v; }, 1, 120, 1);
+  restMaxRow = stepper('Freeze at most', () => restMax, (v) => { restMax = v; }, 1, 120, 1);
+  pauseRow = stepper('Stop between songs at least', () => switchPause, (v) => { switchPause = v; }, 0, 60, 1);
+  pauseMaxRow = stepper('Stop between songs at most', () => switchPauseMax, (v) => { switchPauseMax = v; }, 0, 60, 1);
+  $('steppers').append(minRow, maxRow, restRow, restMaxRow, pauseRow, pauseMaxRow);
 
   $('modeChairs').onclick = () => setMode('chairs');
   $('modeSwitch').onclick = () => setMode('switch');
@@ -131,7 +137,7 @@ function buildUi() {
     saveSettings();
     if (state === 'STOPPED') {
       clearTimeout(tickTimer);
-      countdown = restTime;
+      countdown = stopLength();
       if (autoRestart && !asking) tickTimer = setTimeout(tick, 1000);
       updateUi();
     }
@@ -230,7 +236,9 @@ function showMode() {
   minRow.querySelector('.name').textContent = switching ? 'Switch song after at least' : 'Music plays at least';
   maxRow.querySelector('.name').textContent = switching ? 'Switch song after at most' : 'Music plays at most';
   restRow.hidden = switching;
+  restMaxRow.hidden = switching;
   pauseRow.hidden = !switching;
+  pauseMaxRow.hidden = !switching;
   $('autoRow').hidden = switching;
   $('startRow').hidden = !switching;
   $('startCatchy').classList.toggle('on', startAt === 'catchy');
@@ -324,6 +332,15 @@ function unmarkSpot() {
 // Whether the STOP countdown runs by itself ("Switch songs" always moves on)
 function autoNext() {
   return mode === 'switch' || autoRestart;
+}
+
+// How long this stop lasts (s): a random length between the "at least" and "at most" settings
+function stopLength() {
+  const a = mode === 'switch' ? switchPause : restTime;
+  const b = mode === 'switch' ? switchPauseMax : restMax;
+  const lo = Math.min(a, b);
+  const hi = Math.max(a, b);
+  return lo + Math.floor(Math.random() * (hi - lo + 1));
 }
 
 function updateUi() {
@@ -455,8 +472,9 @@ function scheduleStop() {
 function switchTime() {
   clearTimeout(stopTimer);
   // A question needs a stop, even when songs otherwise fade straight into each other
-  if (mode === 'switch' && switchPause === 0 && !askingQuestions()) switchSong();
-  else doStop();
+  const length = stopLength();
+  if (mode === 'switch' && length === 0 && !askingQuestions()) switchSong();
+  else doStop(length);
 }
 
 // A random song other than the current one
@@ -523,12 +541,12 @@ async function switchSong() {
   updateUi();
 }
 
-function doStop() {
+function doStop(length) {
   audio.pause();
   if (mode === 'switch') savePosition();
   playStopSound();
   state = 'STOPPED';
-  countdown = mode === 'switch' ? switchPause : restTime;
+  countdown = length;
   currentQuestion = askingQuestions() ? nextQuestion() : null;
   if (currentQuestion) {
     // Say the question once the stop sound has rung (a long sound file: up to 4 s of it)

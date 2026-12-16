@@ -25,13 +25,15 @@ waits a set number of seconds, then starts the music again by itself.
 
 ## Settings (saved on the phone)
 - Music plays at least / at most — the random stop lands somewhere in this range
-- Stop time before restart — the countdown on the red screen
+- Freeze at least / at most — how long the red STOP screen lasts; each stop picks a
+  random length in this range (set both the same for a fixed length)
 - Restart music automatically — turn off to restart by hand with "Play now"
 - Switch songs mode — instead of stopping, jumps to a different song at a random
   moment (each song carries on where it left off). The screen shows the file
   name, so name files after the feeling (`Happy.mp3`, `Sneaky.mp3`...). Needs 2+ songs.
-- Stop between songs (Switch songs mode) — beep + STOP screen for this many seconds
-  before the next song; 0 fades straight into the next song
+- Stop between songs at least / at most (Switch songs mode) — beep + STOP screen
+  for a random number of seconds in this range
+  before the next song; a 0 fades straight into the next song
 - Songs start at (Switch songs mode) — **Catchy part** (default): the app finds
   the main tune/chorus of each song (the part that repeats the most) and starts
   there; **Random spot**; or **Where it left off**. If it picks the wrong part,
@@ -88,7 +90,7 @@ most repeated tune, found automatically when you choose the songs), a random
 spot, or where it left off. Fix a wrong pick with **📍 Start this song here**.
 The screen shows the file name in big letters with its own colour, so name
 your files after the feeling (`Happy.mp3`, `Sneaky.mp3`, `Angry.mp3`...).
-Choose 2 or more songs. "Stop between songs" sets how long the beep + STOP
+Choose 2 or more songs. "Stop between songs" (at least / at most) sets how long the beep + STOP
 screen lasts before the next song (0 = fade straight over).
 
 ## Get the .exe from GitHub
