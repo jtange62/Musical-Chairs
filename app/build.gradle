@@ -18,8 +18,8 @@ android {
         ]
         minSdk 24
         targetSdk 34
-        versionCode 7
-        versionName '1.6'
+        versionCode 8
+        versionName '1.7'
     }
 
     // Sign every build with the same key so new APKs install over old ones.
